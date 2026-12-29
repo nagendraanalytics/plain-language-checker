@@ -14,8 +14,9 @@ As with any therapeutic intervention, the administration of the investigational 
 
 Expenses and payments
 Reasonable travel expenses will be reimbursed upon submission of receipts.`;
-const BASE = () => ({ text: SAMPLE, target: "8", longAt: "25", show: { lg: true, pv: true, jg: true }, rewrite: "" });
-const clean = (o) => { const s = BASE(); if (typeof o.text === "string") s.text = o.text.slice(0, 400000); for (const k of ["target", "longAt"]) if (typeof o[k] === "string") s[k] = o[k].slice(0, 6); if (typeof o.rewrite === "string") s.rewrite = o.rewrite.slice(0, 20000); if (o.show && typeof o.show === "object") for (const k of ["lg", "pv", "jg"]) s.show[k] = o.show[k] !== false; return s; };
+const BASE = () => ({ text: SAMPLE, target: "8", longAt: "25", show: { lg: true, pv: true, jg: true }, rewrite: "", worker: "", agreed: false, model: "claude-sonnet-5-6" });
+const clean = (o) => { const s = BASE(); if (typeof o.text === "string") s.text = o.text.slice(0, 400000); for (const k of ["target", "longAt"]) if (typeof o[k] === "string") s[k] = o[k].slice(0, 6); if (typeof o.rewrite === "string") s.rewrite = o.rewrite.slice(0, 20000); if (o.show && typeof o.show === "object") for (const k of ["lg", "pv", "jg"]) s.show[k] = o.show[k] !== false;
+  if (typeof o.worker === "string") s.worker = o.worker.slice(0, 300); s.agreed = o.agreed === true; if (["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"].includes(o.model)) s.model = o.model; return s; };
 let S; try { S = clean(JSON.parse(localStorage.getItem(KEY)) || {}); } catch { S = BASE(); }
 const num = (t) => /^\s*\d+\.?\d*\s*$/.test(t) ? Number(t) : NaN, save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* private window */ } };
 const n0 = (v) => Math.round(v).toLocaleString("en-US"), n1 = (v) => (Math.round(v * 10) / 10).toFixed(1), pc = (v) => v > 0 && v < 0.01 ? "under 1%" : `${Math.round(v * 100)}%`;
@@ -39,6 +40,11 @@ function page() {
   <section><h2>Try a rewrite</h2><p class="soft">The plainer version swaps the words it can. Edit it and watch the grade change.</p>
   <div class="duo"><div><h3 style="margin-top:0">Hardest paragraph</h3><div class="doc" id="orig"></div></div><div><h3 style="margin-top:0">Your rewrite</h3><textarea id="rewrite" spellcheck="false" aria-label="Your rewrite">${X(S.rewrite)}</textarea><p id="rscore" class="sm"></p></div></div>
   <div class="row"><button class="btn" data-a="auto">Fill in the plainer version</button><button class="btn" data-a="copyr">Copy the rewrite</button></div>
+  <div class="ai"><b>Rewrite with a model (optional)</b>
+  <p class="sm soft" style="margin-top:4px">Off unless you set this up. Everything else works without it and sends nothing anywhere. When you press the button here, the hardest paragraph is sent to your own Cloudflare worker, which calls the Anthropic API with your key.</p>
+  <div class="set" style="margin-top:10px"><label><b>Worker address</b><small>Such as https://clinical-text-worker.your-name.workers.dev</small><input type="text" data-f="worker" id="i-worker" value="${X(S.worker)}" autocomplete="off" spellcheck="false"></label><label><b>Model</b><small>Dearer models write better</small><select data-f="model" id="i-model">${[["claude-haiku-5-5", "Haiku, cheapest"], ["claude-sonnet-5-6", "Sonnet, balanced"], ["claude-opus-5-6", "Opus, best"]].map(([v, n]) => `<option value="${v}" ${S.model === v ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
+  <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="agreed" style="width:18px;height:18px;min-height:0" ${S.agreed ? "checked" : ""}>I understand the text leaves this page, and it is not confidential</label>
+  <div class="row"><button class="btn" data-a="ai" ${S.worker.trim() && S.agreed ? "" : "disabled"}>Rewrite the hardest paragraph</button><span id="aisaid" class="soft sm" role="status"></span></div></div>
   <p class="note">The plainer version only swaps words it knows and cuts long sentences where a comma already divides them. That often leaves a sentence without its subject, or a fact in the wrong place. Read every line and fix it before using any of it.</p></section>
   <div class="row"><button class="btn" data-a="copy">Copy the report</button><button class="lk" data-a="reset">Start again with the example</button><span id="said" role="status" class="soft"></span></div>`;
   run();
@@ -125,9 +131,28 @@ function report() {
     "", "Hardest sections", ...r.secs.slice(0, 6).map((s) => `- grade ${n1(s.st.grade)}: ${s.title}`)].join("\n");
 }
 const M = $("#main"), soon = (ms = 260) => { clearTimeout(timer); timer = setTimeout(run, ms); };
+const aiReady = () => { const on = S.worker.trim() && S.agreed; document.querySelectorAll("[data-a=ai]").forEach((b) => { b.disabled = !on; }); };
+async function askModel() {
+  if (!S.worker.trim() || !S.agreed || !view?.worst) return;
+  const url = S.worker.trim().replace(/\/+$/, ""), text = view.worst.body;
+  $("#aisaid").textContent = "Asking the model\u2026"; aiReady(); document.querySelectorAll("[data-a=ai]").forEach((b) => { b.disabled = true; });
+  const stop = new AbortController(), t2 = setTimeout(() => stop.abort(), 60000);
+  try {
+    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ task: "plain", text, model: S.model }), signal: stop.signal });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.text) { $("#aisaid").textContent = data.error || `The worker answered with ${res.status}.`; return; }
+    S.rewrite = data.text; $("#rewrite").value = data.text; save(); rewrite();
+    $("#aisaid").textContent = `Done${data.usage ? ` \u00b7 ${data.usage.input_tokens + data.usage.output_tokens} tokens` : ""}. Check every fact before you use it.`;
+  } catch { $("#aisaid").textContent = stop.signal.aborted ? "The worker took too long." : "Could not reach the worker. Check the address."; }
+  finally { clearTimeout(t2); aiReady(); }
+}
 M.addEventListener("input", (ev) => { const t = ev.target;
+  if (t.dataset.f) { S[t.dataset.f] = t.value; save(); aiReady(); return; }
   if (t.id === "text") { S.text = t.value; soon(); } else if (t.id === "rewrite") { S.rewrite = t.value; save(); clearTimeout(timer); timer = setTimeout(rewrite, 200); } else if (t.dataset.k) { S[t.dataset.k] = t.value; soon(); } });
-M.addEventListener("change", (ev) => { const t = ev.target; if (t.dataset.k === "target") { S.target = t.value; soon(40); }
+M.addEventListener("change", (ev) => { const t = ev.target;
+  if (t.id === "agreed") { S.agreed = t.checked; save(); aiReady(); return; }
+  if (t.dataset.f) { S[t.dataset.f] = t.value; save(); return; }
+  if (t.dataset.k === "target") { S.target = t.value; soon(40); }
   if (t.id === "file") { const f = t.files[0]; if (!f) return; if (f.size > 400000) { $("#err").textContent = "That file is too big. It should be under 400 KB."; return; } f.text().then((x) => { S.text = x; S.rewrite = ""; page(); }); } });
 M.addEventListener("click", (ev) => { const b = ev.target.closest("button"); if (!b) return;
   if (b.dataset.t) { tab = b.dataset.t; page(); return; }
@@ -136,6 +161,7 @@ M.addEventListener("click", (ev) => { const b = ev.target.closest("button"); if 
   if (a === "clear") { S.text = ""; S.rewrite = ""; page(); }
   if (a === "sample") { S.text = SAMPLE; S.rewrite = ""; page(); }
   if (a === "open") $("#file").click();
+  if (a === "ai") askModel();
   if (a === "auto") { if (!view?.worst) return; S.rewrite = suggest(view.worst.body); $("#rewrite").value = S.rewrite; save(); rewrite(); }
   if (a === "reset") { S = BASE(); page(); scrollTo(0, 0); }
   if (a === "copy" || a === "copyr") { const txt = a === "copy" ? (view ? report() : "") : S.rewrite;

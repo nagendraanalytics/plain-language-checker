@@ -9,7 +9,9 @@ Checks how hard a consent form, patient leaflet or plain-language summary is to 
 - **Hardest parts first:** every block of text scored on its own.
 - **Rewrite pane:** the hardest paragraph beside a plainer draft you can edit, with the grade recalculated as you type.
 
-Everything runs in the browser. There is no server, no key, no network access and no AI call, so draft text never leaves your machine.
+Everything runs in the browser by default: no server, no key, no network access and no AI call, so draft text never leaves your machine.
+
+There is one optional extra. If you deploy the [clinical-text-worker](https://github.com/nagendraanalytics/clinical-text-worker) and paste its address into the page, a "rewrite with a model" button appears, which sends the hardest paragraph to your own Cloudflare worker. It stays switched off until you fill in the address and tick a box.
 
 ## Checks
 
